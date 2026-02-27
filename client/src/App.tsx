@@ -47,6 +47,12 @@ function App() {
   const dimIndicesRef = useRef(dimIndices)
   useEffect(() => { dimIndicesRef.current = dimIndices }, [dimIndices])
 
+  // Request counter to discard stale slice responses
+  const sliceRequestId = useRef(0)
+  // Debounced loading overlay — only shows after a delay to prevent flicker
+  const [showLoadingOverlay, setShowLoadingOverlay] = useState(false)
+  const loadingTimerRef = useRef<ReturnType<typeof setTimeout>>()
+
   const ramp = useMemo(() => getRampByName(rampName), [rampName])
 
   const loadFile = useCallback(async (info: FileInfo) => {
@@ -89,8 +95,12 @@ function App() {
     if (!selectedFile) return
     setSelectedVar(varInfo)
     setLoading(true)
+    setShowLoadingOverlay(false)
     setLineData(null)
     setShowLine(false)
+
+    // Reset request counter so any in-flight slice requests are discarded
+    ++sliceRequestId.current
 
     const indices: Record<string, number> = {}
     for (let i = 0; i < varInfo.dimensions.length - 2; i++) {
@@ -121,18 +131,36 @@ function App() {
 
   const updateDimIndex = useCallback(async (dimName: string, index: number) => {
     if (!selectedFile || !selectedVar) return
-    const newIndices = { ...dimIndices, [dimName]: index }
+    // Use ref to always get latest dimIndices, avoiding stale closure
+    const newIndices = { ...dimIndicesRef.current, [dimName]: index }
     setDimIndices(newIndices)
-    setLoading(true)
+
+    // Increment request counter — only the latest request's response will be applied
+    const myRequestId = ++sliceRequestId.current
+
+    // Debounced loading: show overlay only if request takes > 150ms
+    clearTimeout(loadingTimerRef.current)
+    loadingTimerRef.current = setTimeout(() => {
+      if (sliceRequestId.current === myRequestId) {
+        setShowLoadingOverlay(true)
+      }
+    }, 150)
+
     try {
       const slice = await getSlice(selectedFile.id, selectedVar.name, newIndices)
-      setSliceData(slice)
+      // Only apply if this is still the most recent request
+      if (sliceRequestId.current === myRequestId) {
+        setSliceData(slice)
+      }
     } catch (err) {
       console.error('Failed to load slice:', err)
     } finally {
-      setLoading(false)
+      if (sliceRequestId.current === myRequestId) {
+        clearTimeout(loadingTimerRef.current)
+        setShowLoadingOverlay(false)
+      }
     }
-  }, [selectedFile, selectedVar, dimIndices])
+  }, [selectedFile, selectedVar])
 
   // Handle heatmap click for 1D cross-sections
   const handleHeatmapClick = useCallback(async (row: number, col: number) => {
@@ -175,10 +203,13 @@ function App() {
       if (cancelled) return
       idx = idx >= maxIdx ? 0 : idx + 1
       setDimIndices(prev => ({ ...prev, [playingDim]: idx }))
+      const myRequestId = ++sliceRequestId.current
       try {
         const newIndices = { ...dimIndicesRef.current, [playingDim]: idx }
         const slice = await getSlice(selectedFile.id, selectedVar.name, newIndices)
-        if (!cancelled) setSliceData(slice)
+        if (!cancelled && sliceRequestId.current === myRequestId) {
+          setSliceData(slice)
+        }
       } catch { /* ignore during playback */ }
       if (!cancelled) setTimeout(advance, 1000 / playSpeed)
     }
@@ -552,11 +583,12 @@ function App() {
                 </div>
               ) : sliceData ? (
                 <div className="relative">
-                  {loading && (
-                    <div className="absolute inset-0 bg-gray-950/50 flex items-center justify-center z-10">
-                      <span className="text-gray-400 text-sm">Loading...</span>
-                    </div>
-                  )}
+                  <div
+                    className="absolute inset-0 bg-gray-950/60 flex items-center justify-center z-10 pointer-events-none transition-opacity duration-150"
+                    style={{ opacity: showLoadingOverlay ? 1 : 0 }}
+                  >
+                    <span className="text-gray-400 text-sm">Loading...</span>
+                  </div>
                   <div className="relative">
                     <Heatmap
                       slice={sliceData}
