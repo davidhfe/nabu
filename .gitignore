@@ -1,0 +1,36 @@
+# Go
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Test binary
+*.test
+
+# Output
+/server/nabu
+/server/tmp/
+
+# Dependencies
+/client/node_modules/
+/client/dist/
+/server/vendor/
+
+# IDE / tool config
+.vscode/
+.idea/
+.claude/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Large test data (committed synthetic files go in testdata/)
+*.nc.large
+testdata/elevation.nc
+testdata/MOST.00065.nc
+
+# Uploads
+/server/uploads/
