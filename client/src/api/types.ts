@@ -42,7 +42,7 @@ export interface SliceResult {
   dimY: string
   coordX?: number[]
   coordY?: number[]
-  data: number[]
+  data: (number | null)[]
   min: number
   max: number
 }
@@ -69,7 +69,7 @@ export interface HistogramData {
 export interface LineResult {
   axis: string
   coords?: number[]
-  values: number[]
+  values: (number | null)[]
   min: number
   max: number
 }

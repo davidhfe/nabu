@@ -1,6 +1,9 @@
 package netcdf
 
 import (
+	"encoding/json"
+	"math"
+	"strings"
 	"testing"
 )
 
@@ -218,6 +221,87 @@ func TestElevationSlice(t *testing.T) {
 				result.Width, result.Height, result.DimX, result.DimY, result.Min, result.Max, len(result.Data))
 			break
 		}
+	}
+}
+
+func TestSliceResultNaNJSON(t *testing.T) {
+	s := SliceResult{
+		Width:  3,
+		Height: 2,
+		DimX:   "lon",
+		DimY:   "lat",
+		Data:   []float64{1.0, math.NaN(), 3.0, math.NaN(), 5.0, 6.0},
+		Min:    1.0,
+		Max:    6.0,
+	}
+
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatalf("MarshalJSON failed: %v", err)
+	}
+
+	js := string(b)
+	t.Logf("JSON: %s", js)
+
+	// Should contain null for NaN values
+	if !strings.Contains(js, "null") {
+		t.Error("Expected null for NaN values in JSON")
+	}
+
+	// Parse it back and verify nulls
+	var parsed map[string]any
+	if err := json.Unmarshal(b, &parsed); err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
+
+	data := parsed["data"].([]any)
+	if data[0] != 1.0 {
+		t.Errorf("data[0] = %v, want 1.0", data[0])
+	}
+	if data[1] != nil {
+		t.Errorf("data[1] = %v, want nil", data[1])
+	}
+	if data[4] != 5.0 {
+		t.Errorf("data[4] = %v, want 5.0", data[4])
+	}
+}
+
+func TestLineResultNaNJSON(t *testing.T) {
+	l := LineResult{
+		Axis:   "time",
+		Values: []float64{1.0, math.NaN(), 3.0},
+		Min:    1.0,
+		Max:    3.0,
+	}
+
+	b, err := json.Marshal(l)
+	if err != nil {
+		t.Fatalf("MarshalJSON failed: %v", err)
+	}
+
+	js := string(b)
+	t.Logf("JSON: %s", js)
+
+	if !strings.Contains(js, "null") {
+		t.Error("Expected null for NaN values in JSON")
+	}
+}
+
+func TestFillValueReplacement(t *testing.T) {
+	data := []float64{1.0, -9999, 3.0, -9999, 5.0}
+	replaceFillWithNaN(data, -9999, true)
+
+	if math.IsNaN(data[0]) {
+		t.Error("data[0] should not be NaN")
+	}
+	if !math.IsNaN(data[1]) {
+		t.Error("data[1] should be NaN")
+	}
+	if !math.IsNaN(data[3]) {
+		t.Error("data[3] should be NaN")
+	}
+	if data[4] != 5.0 {
+		t.Errorf("data[4] = %v, want 5.0", data[4])
 	}
 }
 

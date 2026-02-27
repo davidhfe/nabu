@@ -1,9 +1,12 @@
 package netcdf
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"math"
 	"reflect"
+	"strconv"
 
 	nc "github.com/batchatco/go-native-netcdf/netcdf"
 	ncapi "github.com/batchatco/go-native-netcdf/netcdf/api"
@@ -226,8 +229,10 @@ func (f *File) ReadSlice2D(varName string, req SliceRequest) (*SliceResult, erro
 		return nil, fmt.Errorf("failed to read slice: %w", err)
 	}
 
-	// Convert to flat float64 array
+	// Convert to flat float64 array and replace fill values with NaN
 	flat := toFloat64Slice(raw)
+	fillVal, hasFill := getFillValue(vg)
+	replaceFillWithNaN(flat, fillVal, hasFill)
 	height := int(end[yDim] - begin[yDim])
 	width := int(end[xDim] - begin[xDim])
 
@@ -267,10 +272,13 @@ func (f *File) ReadSlice2D(varName string, req SliceRequest) (*SliceResult, erro
 	}, nil
 }
 
-// computeMinMax finds min/max of a float64 slice, skipping NaN.
+// computeMinMax finds min/max of a float64 slice, skipping NaN and Inf.
 func computeMinMax(data []float64) (float64, float64) {
 	min, max := math.Inf(1), math.Inf(-1)
 	for _, v := range data {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			continue
+		}
 		if v < min {
 			min = v
 		}
@@ -321,12 +329,13 @@ func downsampleWithMinMax(data []float64, w, h int, coordX, coordY []float64, ma
 		for c := 0; c < newW; c++ {
 			v := data[srcRowOff+srcCols[c]]
 			out[dstRowOff+c] = v
-			// Fused min/max — NaN comparisons are always false, so NaN is skipped
-			if v < min {
-				min = v
-			}
-			if v > max {
-				max = v
+			if !math.IsNaN(v) {
+				if v < min {
+					min = v
+				}
+				if v > max {
+					max = v
+				}
 			}
 		}
 	}
@@ -359,6 +368,152 @@ func downsampleWithMinMax(data []float64, w, h int, coordX, coordY []float64, ma
 	return out, newW, newH, newCoordX, newCoordY, min, max
 }
 
+// getFillValue reads _FillValue or missing_value from a variable's attributes.
+// Returns the fill value as float64 and true if found, or 0 and false.
+func getFillValue(vg ncapi.VarGetter) (float64, bool) {
+	attrs := vg.Attributes()
+	if attrs == nil {
+		return 0, false
+	}
+	for _, key := range []string{"_FillValue", "missing_value"} {
+		val, ok := safeGetAttrValue(attrs, key)
+		if !ok {
+			continue
+		}
+		switch v := val.(type) {
+		case float64:
+			return v, true
+		case float32:
+			return float64(v), true
+		case int64:
+			return float64(v), true
+		case int32:
+			return float64(v), true
+		case int16:
+			return float64(v), true
+		case int8:
+			return float64(v), true
+		case uint8:
+			return float64(v), true
+		case uint16:
+			return float64(v), true
+		case uint32:
+			return float64(v), true
+		case uint64:
+			return float64(v), true
+		case []float64:
+			if len(v) > 0 {
+				return v[0], true
+			}
+		case []float32:
+			if len(v) > 0 {
+				return float64(v[0]), true
+			}
+		}
+	}
+	return 0, false
+}
+
+// replaceFillWithNaN replaces fill/missing values with NaN in-place.
+func replaceFillWithNaN(data []float64, fillValue float64, hasFill bool) {
+	if !hasFill {
+		return
+	}
+	for i, v := range data {
+		if v == fillValue {
+			data[i] = math.NaN()
+		}
+	}
+}
+
+// MarshalJSON implements custom JSON encoding for SliceResult.
+// Encodes NaN data values as JSON null instead of producing invalid JSON.
+func (s SliceResult) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	buf.Grow(len(s.Data)*8 + 512)
+
+	buf.WriteString(`{"width":`)
+	buf.WriteString(strconv.Itoa(s.Width))
+	buf.WriteString(`,"height":`)
+	buf.WriteString(strconv.Itoa(s.Height))
+	buf.WriteString(`,"dimX":`)
+	dimXJSON, _ := json.Marshal(s.DimX)
+	buf.Write(dimXJSON)
+	buf.WriteString(`,"dimY":`)
+	dimYJSON, _ := json.Marshal(s.DimY)
+	buf.Write(dimYJSON)
+
+	if s.CoordX != nil {
+		buf.WriteString(`,"coordX":`)
+		coordJSON, _ := json.Marshal(s.CoordX)
+		buf.Write(coordJSON)
+	}
+	if s.CoordY != nil {
+		buf.WriteString(`,"coordY":`)
+		coordJSON, _ := json.Marshal(s.CoordY)
+		buf.Write(coordJSON)
+	}
+
+	buf.WriteString(`,"data":[`)
+	scratch := make([]byte, 0, 32)
+	for i, v := range s.Data {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		if math.IsNaN(v) {
+			buf.WriteString("null")
+		} else {
+			scratch = strconv.AppendFloat(scratch[:0], v, 'g', -1, 64)
+			buf.Write(scratch)
+		}
+	}
+	buf.WriteString(`],"min":`)
+	buf.Write(strconv.AppendFloat(nil, s.Min, 'g', -1, 64))
+	buf.WriteString(`,"max":`)
+	buf.Write(strconv.AppendFloat(nil, s.Max, 'g', -1, 64))
+	buf.WriteByte('}')
+
+	return buf.Bytes(), nil
+}
+
+// MarshalJSON implements custom JSON encoding for LineResult.
+// Encodes NaN values as JSON null.
+func (s LineResult) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	buf.Grow(len(s.Values)*8 + 256)
+
+	buf.WriteString(`{"axis":`)
+	axisJSON, _ := json.Marshal(s.Axis)
+	buf.Write(axisJSON)
+
+	if s.Coords != nil {
+		buf.WriteString(`,"coords":`)
+		coordJSON, _ := json.Marshal(s.Coords)
+		buf.Write(coordJSON)
+	}
+
+	buf.WriteString(`,"values":[`)
+	scratch := make([]byte, 0, 32)
+	for i, v := range s.Values {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		if math.IsNaN(v) {
+			buf.WriteString("null")
+		} else {
+			scratch = strconv.AppendFloat(scratch[:0], v, 'g', -1, 64)
+			buf.Write(scratch)
+		}
+	}
+	buf.WriteString(`],"min":`)
+	buf.Write(strconv.AppendFloat(nil, s.Min, 'g', -1, 64))
+	buf.WriteString(`,"max":`)
+	buf.Write(strconv.AppendFloat(nil, s.Max, 'g', -1, 64))
+	buf.WriteByte('}')
+
+	return buf.Bytes(), nil
+}
+
 // sampleVariable reads data from a variable.
 // Note: go-native-netcdf's GetSlice/GetSliceMD don't reliably support
 // non-zero offsets for HDF5 multi-dimensional variables, so we read all data.
@@ -379,6 +534,8 @@ func (f *File) ComputeStats(varName string) (*Stats, error) {
 	}
 
 	flat := toFloat64Slice(raw)
+	fillVal, hasFill := getFillValue(vg)
+	replaceFillWithNaN(flat, fillVal, hasFill)
 
 	var sum, sumSq float64
 	var count int64
@@ -429,6 +586,8 @@ func (f *File) ComputeHistogram(varName string, numBins int) (*Histogram, error)
 	}
 
 	flat := toFloat64Slice(raw)
+	fillVal, hasFill := getFillValue(vg)
+	replaceFillWithNaN(flat, fillVal, hasFill)
 
 	// Find min/max first
 	min, max := math.Inf(1), math.Inf(-1)
@@ -520,6 +679,8 @@ func (f *File) ReadLine1D(varName string, dimIndices map[string]int64) (*LineRes
 	}
 
 	values := toFloat64Slice(raw)
+	fillVal, hasFill := getFillValue(vg)
+	replaceFillWithNaN(values, fillVal, hasFill)
 	coords := readCoordValues(f.group, dims[freeDim], 0, shape[freeDim])
 
 	min, max := math.Inf(1), math.Inf(-1)

@@ -13,7 +13,7 @@ interface Props {
   slice: SliceResult
   ramp: ColorRamp
   scale: ScaleConfig
-  onHover?: (x: number, y: number, value: number) => void
+  onHover?: (x: number, y: number, value: number | null) => void
   onClick?: (row: number, col: number) => void
 }
 
@@ -21,7 +21,7 @@ export function Heatmap({ slice, ramp, scale, onHover, onClick }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const [hoverInfo, setHoverInfo] = useState<{
-    x: number; y: number; value: number;
+    x: number; y: number; value: number | null;
     coordX?: number; coordY?: number
   } | null>(null)
 
@@ -51,7 +51,7 @@ export function Heatmap({ slice, ramp, scale, onHover, onClick }: Props) {
         const val = data[row * width + col]
         const idx = (row * width + col) * 4
 
-        if (val === undefined || isNaN(val)) {
+        if (val === null || val === undefined || isNaN(val)) {
           imageData.data[idx] = 0
           imageData.data[idx + 1] = 0
           imageData.data[idx + 2] = 0
@@ -133,7 +133,7 @@ export function Heatmap({ slice, ramp, scale, onHover, onClick }: Props) {
       {/* Hover tooltip */}
       {hoverInfo && (
         <div className="absolute top-2 right-2 bg-gray-900/90 text-xs px-3 py-2 rounded border border-gray-700 font-mono">
-          <div>Value: <span className="text-blue-400">{hoverInfo.value?.toFixed(4)}</span></div>
+          <div>Value: <span className="text-blue-400">{hoverInfo.value != null ? hoverInfo.value.toFixed(4) : 'No data'}</span></div>
           {hoverInfo.coordY !== undefined && (
             <div>{slice.dimY}: <span className="text-gray-300">{hoverInfo.coordY.toFixed(2)}</span></div>
           )}

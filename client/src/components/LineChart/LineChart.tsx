@@ -96,7 +96,7 @@ export function LineChart({ data, label, color = '#60a5fa' }: Props) {
     for (let i = 0; i < n; i++) {
       const x = padding.left + (i / (n - 1)) * plotW
       const v = values[i]
-      if (isNaN(v)) continue
+      if (v === null || isNaN(v)) continue
       const y = padding.top + plotH - ((v - min) / range) * plotH
       if (i === 0) ctx.moveTo(x, y)
       else ctx.lineTo(x, y)
@@ -107,7 +107,7 @@ export function LineChart({ data, label, color = '#60a5fa' }: Props) {
     if (hover) {
       const x = padding.left + (hover.idx / (n - 1)) * plotW
       const v = values[hover.idx]
-      if (!isNaN(v)) {
+      if (v != null && !isNaN(v)) {
         const y = padding.top + plotH - ((v - min) / range) * plotH
         ctx.strokeStyle = '#ffffff40'
         ctx.lineWidth = 1
@@ -151,14 +151,14 @@ export function LineChart({ data, label, color = '#60a5fa' }: Props) {
         onMouseMove={handleMouseMove}
         onMouseLeave={() => setHover(null)}
       />
-      {hover && !isNaN(data.values[hover.idx]) && (
+      {hover && data.values[hover.idx] != null && !isNaN(data.values[hover.idx]!) && (
         <div
           className="absolute bg-gray-900/90 text-xs px-2 py-1 rounded border border-gray-700 font-mono pointer-events-none"
           style={{ left: hover.x + 10, top: hover.y - 30 }}
         >
           {data.coords ? `${data.axis}=${data.coords[hover.idx]?.toFixed(2)}` : `[${hover.idx}]`}
           {' '}
-          <span className="text-blue-400">{data.values[hover.idx].toFixed(4)}</span>
+          <span className="text-blue-400">{data.values[hover.idx]!.toFixed(4)}</span>
         </div>
       )}
     </div>
