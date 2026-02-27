@@ -4,9 +4,71 @@ import type { FileInfo, MetadataResponse, VarInfo, SliceResult, Stats, Histogram
 import { Heatmap, type ScaleConfig } from './components/Heatmap/Heatmap'
 import { LineChart } from './components/LineChart/LineChart'
 import { Histogram } from './components/Histogram/Histogram'
-import { RAMPS, getRampByName, sampleRamp } from './components/ColorRamp/colorRamps'
+import { RAMPS, getRampByName, sampleRamp, buildLUT, type ColorRamp } from './components/ColorRamp/colorRamps'
 import { MapOverlay } from './components/MapOverlay/MapOverlay'
 import { DimensionSlider } from './components/DimensionSlider/DimensionSlider'
+
+// Lightweight canvas that renders a slice to ImageData — no tooltip, no interactions.
+// Used as a blend overlay during animated playback crossfades.
+function HeatmapCanvas({ slice, ramp, scale }: {
+  slice: SliceResult
+  ramp: ColorRamp
+  scale: ScaleConfig
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const lut = useMemo(() => buildLUT(ramp), [ramp])
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    const { width, height, data } = slice
+    canvas.width = width
+    canvas.height = height
+    const eMin = scale.autoRange ? slice.min : scale.manualMin
+    const eMax = scale.autoRange ? slice.max : scale.manualMax
+    const range = eMax - eMin || 1
+    const useLog = scale.logScale && eMin > 0
+    const imageData = ctx.createImageData(width, height)
+    for (let row = 0; row < height; row++) {
+      for (let col = 0; col < width; col++) {
+        const val = data[row * width + col]
+        const idx = (row * width + col) * 4
+        if (val === null || val === undefined || isNaN(val)) {
+          imageData.data[idx] = 0
+          imageData.data[idx + 1] = 0
+          imageData.data[idx + 2] = 0
+          imageData.data[idx + 3] = 40
+        } else {
+          let t: number
+          if (useLog) {
+            const logMin = Math.log(eMin)
+            const logMax = Math.log(eMax)
+            t = (Math.log(Math.max(val, eMin)) - logMin) / (logMax - logMin || 1)
+          } else {
+            t = (val - eMin) / range
+          }
+          t = Math.max(0, Math.min(1, t))
+          const li = Math.round(t * 255)
+          imageData.data[idx] = lut[li * 3]
+          imageData.data[idx + 1] = lut[li * 3 + 1]
+          imageData.data[idx + 2] = lut[li * 3 + 2]
+          imageData.data[idx + 3] = 255
+        }
+      }
+    }
+    ctx.putImageData(imageData, 0, 0)
+  }, [slice, lut, scale.autoRange, scale.manualMin, scale.manualMax, scale.logScale])
+
+  return (
+    <canvas
+      ref={canvasRef}
+      className="w-full h-auto pointer-events-none"
+      style={{ imageRendering: 'pixelated' as const }}
+    />
+  )
+}
 
 function App() {
   const [files, setFiles] = useState<FileInfo[]>([])
@@ -46,6 +108,10 @@ function App() {
   const [playSpeed, setPlaySpeed] = useState(4)
   const dimIndicesRef = useRef(dimIndices)
   useEffect(() => { dimIndicesRef.current = dimIndices }, [dimIndices])
+
+  // Crossfade blend overlay for smooth playback transitions
+  const [blendSlice, setBlendSlice] = useState<SliceResult | null>(null)
+  const blendRef = useRef<HTMLDivElement>(null)
 
   // Request counter to discard stale slice responses
   const sliceRequestId = useRef(0)
@@ -188,7 +254,10 @@ function App() {
   // Stop playback when variable changes
   useEffect(() => { setPlayingDim(null) }, [selectedVar?.name])
 
-  // Animated playback engine
+  // Animated playback engine with GPU-composited crossfade
+  // Pre-fetches the next frame, renders it to a blend overlay canvas,
+  // then animates CSS opacity from 0→1 via rAF + direct DOM manipulation.
+  // Per-frame cost during animation is a single CSS property change (no React re-renders).
   useEffect(() => {
     if (!playingDim || !selectedFile || !selectedVar || !metadata) return
     const dimInfo = metadata.metadata.dimensions.find(d => d.name === playingDim)
@@ -197,25 +266,96 @@ function App() {
     if (maxIdx <= 0) return
 
     let cancelled = false
-    let idx = dimIndicesRef.current[playingDim] ?? 0
+    let animFrameId: number | null = null
+    let currentIdx = dimIndicesRef.current[playingDim] ?? 0
+    let prefetchPromise: Promise<SliceResult | null> | null = null
 
-    const advance = async () => {
-      if (cancelled) return
-      idx = idx >= maxIdx ? 0 : idx + 1
-      setDimIndices(prev => ({ ...prev, [playingDim]: idx }))
-      const myRequestId = ++sliceRequestId.current
-      try {
-        const newIndices = { ...dimIndicesRef.current, [playingDim]: idx }
-        const slice = await getSlice(selectedFile.id, selectedVar.name, newIndices)
-        if (!cancelled && sliceRequestId.current === myRequestId) {
-          setSliceData(slice)
-        }
-      } catch { /* ignore during playback */ }
-      if (!cancelled) setTimeout(advance, 1000 / playSpeed)
+    // Invalidate any in-flight manual slice requests
+    ++sliceRequestId.current
+
+    const wrapIdx = (i: number) => (i > maxIdx ? 0 : i)
+
+    const fetchFrame = (idx: number): Promise<SliceResult | null> => {
+      const newIndices = { ...dimIndicesRef.current, [playingDim]: idx }
+      return getSlice(selectedFile.id, selectedVar.name, newIndices).catch(() => null)
     }
 
-    const timer = setTimeout(advance, 1000 / playSpeed)
-    return () => { cancelled = true; clearTimeout(timer) }
+    const runCycle = async () => {
+      if (cancelled) return
+
+      const nextIdx = wrapIdx(currentIdx + 1)
+
+      // Get next frame from prefetch pipeline or fresh fetch
+      let nextFrame: SliceResult | null = null
+      if (prefetchPromise) {
+        nextFrame = await prefetchPromise
+        prefetchPromise = null
+      } else {
+        nextFrame = await fetchFrame(nextIdx)
+      }
+
+      if (cancelled || !nextFrame) {
+        // Can't blend — just display and advance
+        if (nextFrame) {
+          currentIdx = nextIdx
+          setDimIndices(prev => ({ ...prev, [playingDim]: currentIdx }))
+          setSliceData(nextFrame)
+        }
+        if (!cancelled) setTimeout(() => runCycle().catch(() => {}), 100)
+        return
+      }
+
+      // Set blend slice → renders overlay canvas at opacity 0
+      setBlendSlice(nextFrame)
+
+      // Kick off prefetch for the frame after next (pipeline hides latency)
+      prefetchPromise = fetchFrame(wrapIdx(nextIdx + 1))
+
+      // Wait one frame for React to commit the blend canvas to DOM
+      await new Promise(r => requestAnimationFrame(r))
+      if (cancelled) return
+
+      // Animate opacity from 0→1 via direct DOM manipulation (no React re-renders)
+      const duration = 1000 / playSpeed
+      const startTime = performance.now()
+
+      await new Promise<void>((resolve) => {
+        const animate = (now: number) => {
+          if (cancelled) { resolve(); return }
+          const t = Math.min((now - startTime) / duration, 1)
+          if (blendRef.current) {
+            blendRef.current.style.opacity = String(t)
+          }
+          if (t < 1) {
+            animFrameId = requestAnimationFrame(animate)
+          } else {
+            resolve()
+          }
+        }
+        animFrameId = requestAnimationFrame(animate)
+      })
+
+      if (cancelled) return
+
+      // Transition complete — swap: promote blend to main, clear overlay
+      currentIdx = nextIdx
+      setDimIndices(prev => ({ ...prev, [playingDim]: currentIdx }))
+      setSliceData(nextFrame)
+      setBlendSlice(null)
+
+      // Continue pipeline
+      runCycle().catch(() => {})
+    }
+
+    runCycle().catch(err => {
+      if (!cancelled) console.error('Playback error:', err)
+    })
+
+    return () => {
+      cancelled = true
+      if (animFrameId != null) cancelAnimationFrame(animFrameId)
+      setBlendSlice(null)
+    }
   }, [playingDim, playSpeed, selectedFile, selectedVar, metadata])
 
   // PNG export
@@ -596,6 +736,11 @@ function App() {
                       scale={scaleConfig}
                       onClick={handleHeatmapClick}
                     />
+                    {blendSlice && (
+                      <div ref={blendRef} className="absolute top-0 left-0 w-full pointer-events-none" style={{ opacity: 0 }}>
+                        <HeatmapCanvas slice={blendSlice} ramp={ramp} scale={scaleConfig} />
+                      </div>
+                    )}
                     {geoInfo && (
                       <MapOverlay
                         width={sliceData.width}

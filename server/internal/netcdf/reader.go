@@ -222,29 +222,40 @@ func (f *File) ReadSlice2D(varName string, req SliceRequest) (*SliceResult, erro
 	// Use the first two free dims as Y and X
 	yDim := freeDims[0]
 	xDim := freeDims[1]
+	height := int(shape[yDim])
+	width := int(shape[xDim])
 
-	// Read the hyperslab
-	raw, err := vg.GetSliceMD(begin, end)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read slice: %w", err)
-	}
+	// Determine if any dimensions are fixed (have non-zero begin).
+	// go-native-netcdf's GetSliceMD ignores begin offsets for HDF5
+	// multi-dimensional variables, so we must read all data and extract manually.
+	hasFixedDims := len(freeDims) < len(dims)
 
-	// Convert to flat float64 array and replace fill values with NaN
-	flat := toFloat64Slice(raw)
-	fillVal, hasFill := getFillValue(vg)
-	replaceFillWithNaN(flat, fillVal, hasFill)
-	height := int(end[yDim] - begin[yDim])
-	width := int(end[xDim] - begin[xDim])
-
-	if len(flat) != height*width {
-		// The raw data may include extra dimensions of size 1; reshape
-		if len(flat) >= height*width {
-			flat = flat[:height*width]
-		} else {
-			return nil, fmt.Errorf("data size mismatch: got %d values, expected %dx%d=%d",
-				len(flat), height, width, height*width)
+	var flat []float64
+	if hasFixedDims {
+		raw, err := vg.Values()
+		if err != nil {
+			return nil, fmt.Errorf("failed to read data: %w", err)
+		}
+		allData := toFloat64Slice(raw)
+		flat = extractSlice2D(allData, shape, begin, yDim, xDim)
+	} else {
+		raw, err := vg.GetSliceMD(begin, end)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read slice: %w", err)
+		}
+		flat = toFloat64Slice(raw)
+		if len(flat) != height*width {
+			if len(flat) >= height*width {
+				flat = flat[:height*width]
+			} else {
+				return nil, fmt.Errorf("data size mismatch: got %d values, expected %dx%d=%d",
+					len(flat), height, width, height*width)
+			}
 		}
 	}
+
+	fillVal, hasFill := getFillValue(vg)
+	replaceFillWithNaN(flat, fillVal, hasFill)
 
 	// Try to read coordinate values for the free dimensions
 	coordY := readCoordValues(f.group, dims[yDim], begin[yDim], end[yDim])
@@ -270,6 +281,39 @@ func (f *File) ReadSlice2D(varName string, req SliceRequest) (*SliceResult, erro
 		Min:    min,
 		Max:    max,
 	}, nil
+}
+
+// extractSlice2D extracts a 2D slice from a flat multi-dimensional array.
+// begin specifies the fixed index for each dimension (0 for free dims).
+// yDim and xDim are the indices of the two free dimensions.
+func extractSlice2D(allData []float64, shape []int64, begin []int64, yDim, xDim int) []float64 {
+	ndim := len(shape)
+	strides := make([]int64, ndim)
+	strides[ndim-1] = 1
+	for i := ndim - 2; i >= 0; i-- {
+		strides[i] = strides[i+1] * shape[i+1]
+	}
+
+	height := int(shape[yDim])
+	width := int(shape[xDim])
+	out := make([]float64, height*width)
+
+	// Base offset from all fixed dimensions
+	baseOffset := int64(0)
+	for d := 0; d < ndim; d++ {
+		if d != yDim && d != xDim {
+			baseOffset += begin[d] * strides[d]
+		}
+	}
+
+	for r := 0; r < height; r++ {
+		for c := 0; c < width; c++ {
+			idx := baseOffset + int64(r)*strides[yDim] + int64(c)*strides[xDim]
+			out[r*width+c] = allData[idx]
+		}
+	}
+
+	return out
 }
 
 // computeMinMax finds min/max of a float64 slice, skipping NaN and Inf.

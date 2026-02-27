@@ -95,6 +95,48 @@ func TestReadSlice2D(t *testing.T) {
 	}
 }
 
+func TestSliceDifferentTimeSteps(t *testing.T) {
+	f, err := Open(testFile)
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer f.Close()
+
+	// Read slices at different time steps and verify they differ.
+	// This caught a bug where GetSliceMD ignored the begin offset.
+	result0, err := f.ReadSlice2D("temperature", SliceRequest{
+		DimIndices: map[string]int64{"time": 0},
+	})
+	if err != nil {
+		t.Fatalf("ReadSlice2D time=0 failed: %v", err)
+	}
+
+	result6, err := f.ReadSlice2D("temperature", SliceRequest{
+		DimIndices: map[string]int64{"time": 6},
+	})
+	if err != nil {
+		t.Fatalf("ReadSlice2D time=6 failed: %v", err)
+	}
+
+	if len(result0.Data) != len(result6.Data) {
+		t.Fatalf("Different data lengths: %d vs %d", len(result0.Data), len(result6.Data))
+	}
+
+	// At least some values should differ between time steps
+	diffCount := 0
+	for i := range result0.Data {
+		if result0.Data[i] != result6.Data[i] {
+			diffCount++
+		}
+	}
+	t.Logf("time=0 min=%.2f max=%.2f, time=6 min=%.2f max=%.2f, diffs=%d/%d",
+		result0.Min, result0.Max, result6.Min, result6.Max, diffCount, len(result0.Data))
+
+	if diffCount == 0 {
+		t.Error("Slices at time=0 and time=6 are identical — time index is being ignored")
+	}
+}
+
 const mostFile = "../../../testdata/MOST.00065.nc"
 
 func TestMOSTMetadata(t *testing.T) {
