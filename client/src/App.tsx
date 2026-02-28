@@ -64,7 +64,7 @@ function HeatmapCanvas({ slice, ramp, scale }: {
   return (
     <canvas
       ref={canvasRef}
-      className="w-full h-auto pointer-events-none"
+      className="w-full h-full pointer-events-none"
       style={{ imageRendering: 'pixelated' as const }}
     />
   )
@@ -117,7 +117,7 @@ function App() {
   const sliceRequestId = useRef(0)
   // Debounced loading overlay — only shows after a delay to prevent flicker
   const [showLoadingOverlay, setShowLoadingOverlay] = useState(false)
-  const loadingTimerRef = useRef<ReturnType<typeof setTimeout>>()
+  const loadingTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined)
 
   const ramp = useMemo(() => getRampByName(rampName), [rampName])
 
@@ -723,21 +723,19 @@ function App() {
                 </div>
               ) : sliceData ? (
                 <div className="relative">
-                  <div
-                    className="absolute inset-0 bg-gray-950/60 flex items-center justify-center z-10 pointer-events-none transition-opacity duration-150"
-                    style={{ opacity: showLoadingOverlay ? 1 : 0 }}
+                  {showLoadingOverlay && (
+                    <div className="absolute inset-0 bg-gray-950/60 flex items-center justify-center z-20 pointer-events-none">
+                      <span className="text-gray-400 text-sm">Loading...</span>
+                    </div>
+                  )}
+                  <Heatmap
+                    slice={sliceData}
+                    ramp={ramp}
+                    scale={scaleConfig}
+                    onClick={handleHeatmapClick}
                   >
-                    <span className="text-gray-400 text-sm">Loading...</span>
-                  </div>
-                  <div className="relative">
-                    <Heatmap
-                      slice={sliceData}
-                      ramp={ramp}
-                      scale={scaleConfig}
-                      onClick={handleHeatmapClick}
-                    />
                     {blendSlice && (
-                      <div ref={blendRef} className="absolute top-0 left-0 w-full pointer-events-none" style={{ opacity: 0 }}>
+                      <div ref={blendRef} className="absolute inset-0 pointer-events-none" style={{ opacity: 0 }}>
                         <HeatmapCanvas slice={blendSlice} ramp={ramp} scale={scaleConfig} />
                       </div>
                     )}
@@ -751,7 +749,7 @@ function App() {
                         latMax={geoInfo.latMax}
                       />
                     )}
-                  </div>
+                  </Heatmap>
                   <div className="mt-2 flex items-center gap-4">
                     <span className="text-xs text-gray-600 font-mono">
                       {sliceData.dimY} ({sliceData.height}) x {sliceData.dimX} ({sliceData.width})
@@ -765,9 +763,9 @@ function App() {
               ) : null}
 
               {/* Bottom panels: histogram + line chart */}
-              <div className="flex gap-4 flex-wrap">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 {showHistogram && histogram && (
-                  <div className="flex-1 min-w-[280px]">
+                  <div className="min-w-0">
                     <div className="flex items-center justify-between mb-1">
                       <h3 className="text-xs text-gray-500 uppercase tracking-wider">Distribution</h3>
                       <button
@@ -784,7 +782,7 @@ function App() {
                 )}
 
                 {showLine && lineData && (
-                  <div className="flex-1 min-w-[280px]">
+                  <div className="min-w-0">
                     <div className="flex items-center justify-between mb-1">
                       <h3 className="text-xs text-gray-500 uppercase tracking-wider">
                         Cross-section along {lineAxis}

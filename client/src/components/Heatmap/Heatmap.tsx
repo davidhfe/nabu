@@ -15,9 +15,10 @@ interface Props {
   scale: ScaleConfig
   onHover?: (x: number, y: number, value: number | null) => void
   onClick?: (row: number, col: number) => void
+  children?: React.ReactNode
 }
 
-export function Heatmap({ slice, ramp, scale, onHover, onClick }: Props) {
+export function Heatmap({ slice, ramp, scale, onHover, onClick, children }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const [hoverInfo, setHoverInfo] = useState<{
@@ -120,29 +121,38 @@ export function Heatmap({ slice, ramp, scale, onHover, onClick }: Props) {
   }, [ramp])
 
   return (
-    <div ref={containerRef} className="relative">
-      <canvas
-        ref={canvasRef}
-        className="w-full h-auto cursor-crosshair"
-        style={{ imageRendering: 'pixelated' }}
-        onMouseMove={handleMouseMove}
-        onMouseLeave={() => setHoverInfo(null)}
-        onClick={handleClick}
-      />
+    <div ref={containerRef}>
+      {/* Canvas area — aspect-ratio preserving, height-capped */}
+      <div
+        className="relative max-w-full"
+        style={{ aspectRatio: `${slice.width} / ${slice.height}`, maxHeight: '60vh' }}
+      >
+        <canvas
+          ref={canvasRef}
+          className="absolute inset-0 w-full h-full cursor-crosshair"
+          style={{ imageRendering: 'pixelated' }}
+          onMouseMove={handleMouseMove}
+          onMouseLeave={() => setHoverInfo(null)}
+          onClick={handleClick}
+        />
 
-      {/* Hover tooltip */}
-      {hoverInfo && (
-        <div className="absolute top-2 right-2 bg-gray-900/90 text-xs px-3 py-2 rounded border border-gray-700 font-mono">
-          <div>Value: <span className="text-blue-400">{hoverInfo.value != null ? hoverInfo.value.toFixed(4) : 'No data'}</span></div>
-          {hoverInfo.coordY !== undefined && (
-            <div>{slice.dimY}: <span className="text-gray-300">{hoverInfo.coordY.toFixed(2)}</span></div>
-          )}
-          {hoverInfo.coordX !== undefined && (
-            <div>{slice.dimX}: <span className="text-gray-300">{hoverInfo.coordX.toFixed(2)}</span></div>
-          )}
-          <div className="text-gray-600">[{hoverInfo.y}, {hoverInfo.x}]</div>
-        </div>
-      )}
+        {/* Overlays (MapOverlay, blend canvas) rendered via children */}
+        {children}
+
+        {/* Hover tooltip */}
+        {hoverInfo && (
+          <div className="absolute top-2 right-2 bg-gray-900/90 text-xs px-3 py-2 rounded border border-gray-700 font-mono z-20">
+            <div>Value: <span className="text-blue-400">{hoverInfo.value != null ? hoverInfo.value.toFixed(4) : 'No data'}</span></div>
+            {hoverInfo.coordY !== undefined && (
+              <div>{slice.dimY}: <span className="text-gray-300">{hoverInfo.coordY.toFixed(2)}</span></div>
+            )}
+            {hoverInfo.coordX !== undefined && (
+              <div>{slice.dimX}: <span className="text-gray-300">{hoverInfo.coordX.toFixed(2)}</span></div>
+            )}
+            <div className="text-gray-600">[{hoverInfo.y}, {hoverInfo.x}]</div>
+          </div>
+        )}
+      </div>
 
       {/* Color bar */}
       <div className="flex items-center gap-2 mt-2">
